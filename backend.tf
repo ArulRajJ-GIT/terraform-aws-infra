@@ -1,6 +1,6 @@
 terraform {
   backend "s3" {
-    bucket       = "aws-infra-tfstate-bucket-name"
+    bucket       = "terraform-tfstate-18092026"
     key          = "dev/terraform.tfstate"
     region       = "ap-south-1"
     encrypt      = true
