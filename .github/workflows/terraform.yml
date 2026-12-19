@@ -10,28 +10,37 @@ permissions:
   id-token: write
   contents: read
 
+env:
+  AWS_REGION: ap-south-1
+  TF_VERSION: "1.10.5"
+  PLAN_FILE: tfplan.binary
+
 jobs:
-  terraform:
+  # =========================================================================
+  # JOB 1: Checkout, Format, Init, Validate, Plan & Upload Plan Artifact
+  # =========================================================================
+  plan:
+    name: Terraform Plan
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: .
 
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - name: Checkout Code
+        uses: actions/checkout@v7
 
       - name: Configure AWS Credentials
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ap-south-1
+          aws-region: ${{ env.AWS_REGION }}
+          # If using OIDC instead of static keys, replace the two lines above with:
+          # role-to-assume: ${{ vars.AWS_ROLE_TO_ASSUME }}
 
       - name: Setup Terraform
-        uses: hashicorp/setup-terraform@v3
+        uses: hashicorp/setup-terraform@v4
         with:
-          terraform_version: 1.10.5
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
 
       - name: Terraform Format Check
         run: terraform fmt -check -recursive
@@ -43,12 +52,94 @@ jobs:
         run: terraform validate
 
       - name: Terraform Plan
-        run: terraform plan -no-color
+        run: |
+          terraform plan -out=${{ env.PLAN_FILE }} -no-color
+          terraform show -no-color ${{ env.PLAN_FILE }} > tfplan.txt
 
-      - name: Terraform Apply
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-        run: terraform apply -auto-approve
+      - name: Upload Plan as Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: terraform-plan
+          path: |
+            ${{ env.PLAN_FILE }}
+            tfplan.txt
+          retention-days: 5
+          if-no-files-found: error
 
-      - name: Terraform Outputs
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-        run: terraform output
+  # =========================================================================
+  # JOB 2: Manual Approval, Apply, Outputs & Infrastructure Validation
+  # =========================================================================
+  apply:
+    name: Terraform Apply & Validate
+    needs: plan
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: production # Pauses here until a Required Reviewer approves
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Download Approved Plan Artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: terraform-plan
+
+      - name: Terraform Init
+        run: terraform init
+
+      - name: Terraform Apply (Approved Plan)
+        run: terraform apply -auto-approve ${{ env.PLAN_FILE }}
+
+      - name: Display Terraform Outputs
+        id: tf_outputs
+        run: |
+          echo "### Terraform Outputs" >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          terraform output >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          terraform output
+
+          # Export key outputs for the validation step
+          echo "VPC_ID=$(terraform output -raw vpc_id)" >> $GITHUB_ENV
+          echo "INSTANCE_ID=$(terraform output -raw ec2_instance_id)" >> $GITHUB_ENV
+          echo "ELASTIC_IP=$(terraform output -raw elastic_ip)" >> $GITHUB_ENV
+          echo "APP_URL=$(terraform output -raw application_url)" >> $GITHUB_ENV
+          echo "S3_BUCKET=$(terraform output -raw s3_bucket_name)" >> $GITHUB_ENV
+
+      - name: Infrastructure Validation
+        run: |
+          echo "Validating VPC..."
+          aws ec2 describe-vpcs --vpc-ids "$VPC_ID" --region "$AWS_REGION" --query "Vpcs[0].State" --output text
+
+          echo "Validating EC2 Instance..."
+          aws ec2 describe-instances --instance-ids "$INSTANCE_ID" --region "$AWS_REGION" --query "Reservations[0].Instances[0].State.Name" --output text
+
+          echo "Validating Elastic IP..."
+          aws ec2 describe-addresses --public-ips "$ELASTIC_IP" --region "$AWS_REGION" --query "Addresses[0].InstanceId" --output text
+
+          echo "Validating S3 Bucket..."
+          aws s3api head-bucket --bucket "$S3_BUCKET" --region "$AWS_REGION"
+          aws s3api get-bucket-versioning --bucket "$S3_BUCKET" --region "$AWS_REGION" --query "Status" --output text
+
+          echo "Validating IAM Role..."
+          aws iam get-role --role-name "guvi-infra-dev-ec2-role" --query "Role.RoleName" --output text
+
+          echo "Validating Security Group..."
+          aws ec2 describe-security-groups --filters "Name=vpc-id,Values=$VPC_ID" --region "$AWS_REGION" --query "SecurityGroups[].GroupId" --output text
+
+          echo "Validating Web Server HTTP Response at $APP_URL..."
+          curl -f --retry 6 --retry-delay 10 --retry-connrefused -s -o /dev/null -w "HTTP Status: %{http_code}\n" "$APP_URL"
