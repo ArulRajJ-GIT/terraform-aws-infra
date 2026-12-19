@@ -14,7 +14,7 @@ provider "aws" {
 }
 
 resource "aws_s3_bucket" "tfstate" {
-  bucket = "aws-infra-tfstate-bucket" # Must match backend.tf
+  bucket = "aws-infra-tfstate-bucket-name" # Must match backend.tf
 
   lifecycle {
     prevent_destroy = true
