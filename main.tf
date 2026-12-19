@@ -98,12 +98,12 @@ resource "aws_iam_instance_profile" "ec2_profile" {
 module "compute" {
   source = "./modules/compute"
 
-  project_name          = var.project_name
-  environment           = var.environment
-  subnet_id             = module.networking.public_subnet_ids[0]
-  security_group_id     = module.networking.web_sg_id
-  instance_type         = var.instance_type
-  ami_id                = var.ami_id
-  iam_instance_profile  = aws_iam_instance_profile.ec2_profile.name
-  s3_bucket_name        = aws_s3_bucket.app_bucket.id
+  project_name         = var.project_name
+  environment          = var.environment
+  subnet_id            = module.networking.public_subnet_ids[0]
+  security_group_id    = module.networking.web_sg_id
+  instance_type        = var.instance_type
+  ami_id               = var.ami_id
+  iam_instance_profile = aws_iam_instance_profile.ec2_profile.name
+  s3_bucket_name       = aws_s3_bucket.app_bucket.id
 }
