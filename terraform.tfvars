@@ -1,0 +1,9 @@
+aws_region          = "ap-south-1"
+environment         = "dev"
+project_name        = "guvi-infra"
+vpc_cidr            = "10.0.0.0/16"
+public_subnet_cidrs = ["10.0.1.0/24", "10.0.2.0/24"]
+availability_zones  = ["ap-south-1a", "ap-south-1b"]
+instance_type       = "t3.micro"
+ami_id              = "" # Leave blank to auto-fetch latest Amazon Linux 2023 AMI
+ssh_allowed_cidr    = "203.0.113.0/24" # Replace with your IP/32
