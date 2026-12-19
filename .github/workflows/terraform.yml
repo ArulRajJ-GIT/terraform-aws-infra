@@ -33,8 +33,6 @@ jobs:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ env.AWS_REGION }}
-          # If using OIDC instead of static keys, replace the two lines above with:
-          # role-to-assume: ${{ vars.AWS_ROLE_TO_ASSUME }}
 
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v4
@@ -72,7 +70,7 @@ jobs:
   apply:
     name: Terraform Apply & Validate
     needs: plan
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    if: github.event_name == 'push' # Runs on pushes to both main and feature/*
     runs-on: ubuntu-latest
     environment: production # Pauses here until a Required Reviewer approves
 
