@@ -1,0 +1,145 @@
+name: Terraform CI/CD
+
+on:
+  push:
+    branches: ["main", "feature/*"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: ap-south-1
+  TF_VERSION: "1.10.5"
+  PLAN_FILE: tfplan.binary
+
+jobs:
+  # =========================================================================
+  # JOB 1: Checkout, Format, Init, Validate, Plan & Upload Plan Artifact
+  # =========================================================================
+  plan:
+    name: Terraform Plan
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 1. Checkout Code
+        uses: actions/checkout@v7
+
+      - name: 2. Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: 3. Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: 4. Terraform Format Check
+        run: terraform fmt -check -recursive
+
+      - name: 5. Terraform Init
+        run: terraform init
+
+      - name: 6. Terraform Validate
+        run: terraform validate
+
+      - name: 7. Terraform Plan (Generate Binary Plan)
+        run: terraform plan -out=${{ env.PLAN_FILE }} -no-color
+
+      - name: 8. Convert Plan to Readable Text
+        run: terraform show -no-color ${{ env.PLAN_FILE }} > tfplan.txt
+
+      - name: 9. Upload Plan as Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: terraform-plan
+          path: |
+            ${{ env.PLAN_FILE }}
+            tfplan.txt
+          retention-days: 5
+          if-no-files-found: error
+
+  # =========================================================================
+  # JOB 2: Manual Approval, Apply, Outputs & Individual Validation Steps
+  # =========================================================================
+  apply:
+    name: Terraform Apply & Validate
+    needs: plan
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: production # Pauses here until a Required Reviewer approves
+
+    steps:
+      - name: 1. Checkout Code
+        uses: actions/checkout@v7
+
+      - name: 2. Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: 3. Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: 4. Download Approved Plan Artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: terraform-plan
+
+      - name: 5. Terraform Init
+        run: terraform init
+
+      - name: 6. Terraform Apply (Approved Plan)
+        run: terraform apply -auto-approve ${{ env.PLAN_FILE }}
+
+      - name: 7. Display Terraform Outputs
+        run: terraform output
+
+      - name: 8. Export Outputs to Job Summary & Env
+        run: |
+          echo "### Terraform Outputs" >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          terraform output >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+
+          echo "VPC_ID=$(terraform output -raw vpc_id)" >> $GITHUB_ENV
+          echo "INSTANCE_ID=$(terraform output -raw ec2_instance_id)" >> $GITHUB_ENV
+          echo "ELASTIC_IP=$(terraform output -raw elastic_ip)" >> $GITHUB_ENV
+          echo "APP_URL=$(terraform output -raw application_url)" >> $GITHUB_ENV
+          echo "S3_BUCKET=$(terraform output -raw s3_bucket_name)" >> $GITHUB_ENV
+
+      - name: 9. Validate VPC
+        run: aws ec2 describe-vpcs --vpc-ids "$VPC_ID" --region "$AWS_REGION" --query "Vpcs[0].State" --output text
+
+      - name: 10. Validate EC2 Instance
+        run: aws ec2 describe-instances --instance-ids "$INSTANCE_ID" --region "$AWS_REGION" --query "Reservations[0].Instances[0].State.Name" --output text
+
+      - name: 11. Validate Elastic IP
+        run: aws ec2 describe-addresses --public-ips "$ELASTIC_IP" --region "$AWS_REGION" --query "Addresses[0].InstanceId" --output text
+
+      - name: 12. Validate S3 Bucket Exists
+        run: aws s3api head-bucket --bucket "$S3_BUCKET" --region "$AWS_REGION"
+
+      - name: 13. Validate S3 Bucket Versioning
+        run: aws s3api get-bucket-versioning --bucket "$S3_BUCKET" --region "$AWS_REGION" --query "Status" --output text
+
+      - name: 14. Validate IAM Role
+        run: aws iam get-role --role-name "guvi-infra-dev-ec2-role" --query "Role.RoleName" --output text
+
+      - name: 15. Validate Security Group
+        run: aws ec2 describe-security-groups --filters "Name=vpc-id,Values=$VPC_ID" --region "$AWS_REGION" --query "SecurityGroups[].GroupId" --output text
+
+      - name: 16. Validate Web Server HTTP Response
+        run: |
+          curl -f --retry 6 --retry-delay 10 --retry-connrefused -s -o /dev/null -w "HTTP Status: %{http_code}\n" "$APP_URL"
